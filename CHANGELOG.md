@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **退出登录发错了 HTTP 方法，永远 405**：设置页的「退出登录」走的是 `call('logout')` 的无 body 分支，
+  实际发出的是 **GET**；而 Host 只给 GET 开放 `status` / `diagnose` / `media` / `catalog-check`，
+  其余动作一律要求 POST，于是命中 `src/api.js` 的兜底分支返回 405
+  「use GET status or POST actions」——界面上是一行红字，`service.logout()` 从头到尾没被调用，
+  会话根本没清掉。现改为显式带 body 发 POST，并用回归测试锁住「客户端每个 `call()` 用的方法
+  都被 `src/api.js` 接受」这条契约。
+- **设置面板把 i18n key 原样显示**：slot 传进来的 `props.t` 属于宿主的默认命名空间，本插件的 key
+  在那里查不到，它会原样返回 key（或空串），于是面板上出现 `title`、`desc`、`logout`、`errorTitle`、
+  `modelList`、`balanceHint`、`autoSync` 等裸 key（导航标签却是正常中文，因为它走的是另一条
+  `locale.bind(NS)` 路径）。现在面板复用与导航标签**同一个**命名空间绑定翻译器，并在 `props.t`
+  返回 key / 空串 / 抛错时依次回退到本插件词典 `DICT[当前语言]`，最后才回退 key。新增渲染级
+  用例覆盖 `props.t` 缺失、返回裸 key、返回空串、宿主译文可用、无 locale 服务、英文界面六种情形。
+- **client bundle 的 ModuleLoader id 不等于 npm 包名**：`window.__ModuleLoader__.load({ id })` 原来写死
+  `@orange-pro/dsh-orange-pro`。dsh-client-modules 用 id 去找模块图的 row，对不上就判定"加载了但没注册"，
+  再用 fallback URL 把同一个 bundle 执行第二遍，第二次触发 `duplicate factory registration`
+  → `web boot: 1 entry did not activate` → 渲染进程起不来。现改为 `chengzipro-dsh-plugin`
+  （与 `package.json` 的 `name` 一致），并纳入回归测试。
+
 ## 0.4.7 — 2026-11-07
 
 ### Changed
