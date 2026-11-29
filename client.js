@@ -5,7 +5,10 @@
  * 页面不接收、不回显任何 token 或 sk- 密钥；只显示账号、余额与模型。
  */
 window.__ModuleLoader__.load({
-  id: '@orange-pro/dsh-orange-pro',
+  // id 必须等于 package.json 的 name：dsh-client-modules 用 id 找模块图的 row，
+  // 对不上就认为"加载了但没注册"，再用 fallback URL 把同一个 bundle 执行第二遍，
+  // 第二次触发 duplicate factory registration → web boot 有 entry 未激活 → 窗口打不开。
+  id: 'chengzipro-dsh-plugin',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -99,6 +102,57 @@ window.__ModuleLoader__.load({
       },
     }
 
+    /**
+     * 一条 key 的最终显示文案。
+     *
+     * 为什么要这层回退：设置页 slot 传进来的 `props.t` 属于宿主的默认命名空间，
+     * 本插件的 key 在那里查不到，它会**原样返回 key**（或空串 / undefined）。
+     * 直接拿 props.t 渲染，面板上就会出现 title、logout、errorTitle 这种裸 key。
+     * 取值的顺序：props.t → NS 绑定翻译器（导航标签用的同一个）→ 本插件词典 → key。
+     *
+     * @param {string} key
+     * @param {((key: string) => unknown) | null} propsT 宿主 slot 给的翻译器
+     * @param {Record<string, string> | null} dict 本插件词典（按当前界面语言）
+     * @param {((key: string) => unknown) | null} boundT 本插件命名空间绑定翻译器
+     * @returns {string}
+     */
+    function resolveText(key, propsT, dict, boundT) {
+      return askTranslator(propsT, key)
+        ?? askTranslator(boundT, key)
+        ?? (typeof dict?.[key] === 'string' && dict[key].length > 0 ? dict[key] : key)
+    }
+
+    /**
+     * 调一次候选翻译器；"有效译文"才返回，否则返回 undefined 让调用方继续回退。
+     * 空串、原样返回 key、抛错都算"没查到"——宿主没绑定本插件命名空间时就是这个表现。
+     */
+    function askTranslator(translator, key) {
+      if (typeof translator !== 'function') return undefined
+      try {
+        const text = translator(key)
+        return typeof text === 'string' && text.length > 0 && text !== key ? text : undefined
+      } catch {
+        // 宿主翻译器抛错也不能让整块面板白屏，继续走下一个来源
+        return undefined
+      }
+    }
+
+    /** 当前界面语言，用于挑 DICT 的语种；未知时按中文（与历史行为一致）。 */
+    function uiLocale() {
+      const raw = (typeof document !== 'undefined' && document.documentElement?.lang)
+        || (typeof navigator !== 'undefined' && navigator.language)
+        || ''
+      return String(raw).toLowerCase().startsWith('en') ? 'en' : 'zh'
+    }
+
+    function dictFor(locale) {
+      return DICT[locale] ?? DICT.zh
+    }
+
+    // apply() 里登记本插件命名空间的绑定翻译器；导航标签和设置面板共用它，
+    // 这样不会出现"导航是中文、面板是裸 key"的两套词条。
+    let boundTranslate = null
+
     async function call(action, body) {
       const init = body === undefined
         ? { method: 'GET', headers: { Accept: 'application/json' } }
@@ -186,7 +240,10 @@ window.__ModuleLoader__.load({
 `
 
     function Section(props) {
-      const t = typeof props?.t === 'function' ? props.t : key => DICT.zh[key] ?? key
+      // 宿主 slot 的 t 没绑定本插件命名空间（查不到会原样返回 key / 空串），
+      // 所以先试它，再回退 NS 绑定翻译器，最后回退本插件词典；详见 resolveText。
+      const dict = dictFor(uiLocale())
+      const t = key => resolveText(key, props?.t, dict, boundTranslate)
       const [status, setStatus] = useState(null)
       const [loadError, setLoadError] = useState('')
       const [error, setError] = useState('')
@@ -278,7 +335,11 @@ window.__ModuleLoader__.load({
         password: form.password,
       }))
       const onSync = () => run('sync', () => call('sync', { force: true }))
-      const onLogout = () => run('logout', () => call('logout'))
+      // 退出登录必须 POST：Host 侧 GET 只开放 status / diagnose / media / catalog-check，
+      // 其余动作一律要求 POST，走 GET 会命中 api.js 的兜底分支返回 405
+      // 「use GET status or POST actions」—— 红字报错，而且 service.logout() 根本不会被调用，
+      // 会话还是登录态。显式传一个（空）body，让 call() 走 POST 分支。
+      const onLogout = () => run('logout', () => call('logout', {}))
 
       const field = (label, key, options = {}) =>
         h('label', { className: 'op-field', key },
@@ -453,13 +514,11 @@ window.__ModuleLoader__.load({
             }
           }, 'orange-pro: locale dictionary')
         }
-        const translate = key => {
-          try {
-            return locale?.bind ? locale.bind(NS)(key) : DICT.zh[key] ?? key
-          } catch {
-            return DICT.zh[key] ?? key
-          }
-        }
+        // 登记 NS 绑定翻译器：导航标签与设置面板共用，避免两套词条各自漂移。
+        // 每次调用再 bind（与原 translate 的写法一致），这样宿主切语言后无需重载就生效；
+        // bind 抛错由 resolveText 内部兜住并继续回退本插件词典。
+        boundTranslate = locale?.bind ? key => locale.bind(NS)(key) : null
+        const translate = key => resolveText(key, null, dictFor(uiLocale()), boundTranslate)
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'orange-pro',
