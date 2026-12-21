@@ -1,8 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.4.8 — 2026-12-21
 
 ### Fixed
+- **`DeepSeek-V4.1-flash-1214` 被误判为纯文本**（上传图片提示「模型不支持图片」）：
+  证据表正则 `^deepseek-v4\.1-flash-\d(?:\.\d+)?$` 匹配不了 4 位编号 `1214`，该模型返回
+  `inputModalities: ['text']`。现只新增已实测（2026-12-20，红蓝两半 64×64 图，回答「上红下蓝」，
+  prompt_tokens 248 vs 纯文本基线 64）的精确编号 `DeepSeek-V4.1-flash-1214`；
+  `-2.5-OCR` / `-2.5-ASR` 与未实测编号保持不支持，不用宽泛 `\d+` 放行。
+- **目录能力字段被状态归一化丢弃**：`src/state.js` 的 `normalizeModel()` 现保留条目的
+  `capabilities` / `inputModalities` / `vision`；`src/service.js` 的 `sync()` 把平台目录下发的
+  这些字段带进状态，`supportsImageInput(id, entry)` 优先采用目录能力字段。
+- **`configure({ vision })` 不生效**：`src/service.js` 的 `configure()` 现处理 `vision` 补丁
+  （`include` / `exclude`，未传的一侧保留当前值），规范化后写入 `state.json`；
+  `visionOverrides()` 与 `status().vision` 可读到；`exclude` 优先于 `include`。
 - **退出登录发错了 HTTP 方法，永远 405**：设置页的「退出登录」走的是 `call('logout')` 的无 body 分支，
   实际发出的是 **GET**；而 Host 只给 GET 开放 `status` / `diagnose` / `media` / `catalog-check`，
   其余动作一律要求 POST，于是命中 `src/api.js` 的兜底分支返回 405
@@ -20,6 +31,13 @@
   再用 fallback URL 把同一个 bundle 执行第二遍，第二次触发 `duplicate factory registration`
   → `web boot: 1 entry did not activate` → 渲染进程起不来。现改为 `chengzipro-dsh-plugin`
   （与 `package.json` 的 `name` 一致），并纳入回归测试。
+
+### Tests
+- `test/vision.test.mjs` 新增 5 项（15 → 20）：1214 证据与 OCR/ASR/未实测编号、
+  适配器对 1214 的 `listModels` / `resolveModel` 声明、临时目录 `StateStore` 能力字段往返、
+  临时 `DSH_HOME` 下 `configure({vision})` 持久化与 `status().vision`、`exclude` 优先于 `include`。
+- 上游 PR #2 的 `test/api-method.test.mjs` 保留在 `scripts.test` 首位（12 项）。
+- `npm test`：api-method 12 + vision 20 + adapter 63 + media 20 + plugin-smoke 12 = **127 passed, 0 failed, 0 skipped**。
 
 ## 0.4.7 — 2026-11-07
 

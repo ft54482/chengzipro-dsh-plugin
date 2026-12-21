@@ -6,19 +6,22 @@
  *
  * - 已实测**接受并看见图片**（响应内容/推理里描述了图片，且 prompt_tokens 明显上涨）：
  *   `deepseek-v4.1-flash`、`deepseek-flash`、`DeepSeek-V4.1-flash-2.5`、
+ *   `DeepSeek-V4.1-flash-1214`（2026-12-20：红蓝两半 64×64 图，回答"上红下蓝"，
+ *   prompt_tokens 248 vs 纯文本基线 64）、
  *   `gpt-5.5`、`gpt-5.6-sol`、`gpt-5.6-luna`、`gemini-3.7-flash`。
  * - 已实测**上游明确拒绝图片**：`glm-5.3`（400 code 1210：`type 参数非法，取值范围 ['text']`）。
  * - 未确认（默认按不支持处理，宁可拦在前端也不把坏请求发给上游）：
  *   kimi / qwen / minimax / claude（中转层会丢图或无响应）。
  *
- * 目录/配置一旦开始下发能力字段，本模块优先采用：
- * 1. 目录 `capabilities.inputModalities` / `inputModalities` / `capabilities.vision` / `vision`
- * 2. 状态文件里的显式覆盖 `vision.include` / `vision.exclude`
+ * 目录/配置一旦开始下发能力字段，本模块优先采用（按实际判定顺序）：
+ * 1. 状态文件里的显式覆盖 `vision.include` / `vision.exclude`（`exclude` 优先于 `include`）
+ * 2. 目录 `capabilities.inputModalities` / `inputModalities` / `capabilities.vision` / `vision`
  * 3. 内置证据表
  */
 const EVIDENCE_VISION = [
   /^deepseek-v4\.1-flash$/i,        // 实测收图：回答"橙色"
   /^deepseek-v4\.1-flash-\d(?:\.\d+)?$/i, // DeepSeek-V4.1-flash-2.5（实测收图）
+  /^deepseek-v4\.1-flash-1214$/i,   // DeepSeek-V4.1-flash-1214（2026-12-20 实测收图；只放行这一个已实测编号）
   /^deepseek-flash$/i,              // 实测同样收图
   /^gpt-5\./i,                      // gpt-5.5 / 5.6-sol / 5.6-terra / 5.6-luna（实测收图）
   /^gemini-3\./i,                   // gemini-3.x flash/pro（实测收图）

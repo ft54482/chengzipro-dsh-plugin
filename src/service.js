@@ -12,7 +12,7 @@ import {
   DEFAULT_BFF_BASE,
   normalizeBaseURL,
 } from './platform.js'
-import { StateStore } from './state.js'
+import { StateStore, normalizeVision } from './state.js'
 import { resolveModelSpec, applySafety, applyOverride } from './model-spec.js'
 import { compatPromptFor } from './model-compat.js'
 import { extractPricingTextModels } from './catalog-extra.js'
@@ -396,6 +396,14 @@ export class OrangeProService {
             groups: typeof raw.group === 'string' && raw.group ? [raw.group] : [],
             protocol: 'openai-chat',
             catalogSource: 'catalog',
+            // 平台目录若下发能力字段，原样保留进状态，供 vision.js 优先采用。
+            ...(raw.capabilities && typeof raw.capabilities === 'object' && !Array.isArray(raw.capabilities)
+              ? { capabilities: { ...raw.capabilities } }
+              : {}),
+            ...(Array.isArray(raw.inputModalities)
+              ? { inputModalities: raw.inputModalities.filter(item => typeof item === 'string') }
+              : {}),
+            ...(typeof raw.vision === 'boolean' ? { vision: raw.vision } : {}),
             ...(raw.free === true ? { free: true } : {}),
             contextWindow: effective.contextWindow,
             maxTokens: effective.maxTokens,
@@ -566,6 +574,13 @@ export class OrangeProService {
         prompt: patch.compat.prompt !== undefined ? String(patch.compat.prompt) : current.prompt,
         overrides: { ...(current.overrides ?? {}), ...(patch.compat.overrides ?? {}) },
       }
+    }
+    if (patch.vision !== undefined && patch.vision && typeof patch.vision === 'object') {
+      const current = next.vision ?? { include: [], exclude: [] }
+      next.vision = normalizeVision({
+        include: patch.vision.include !== undefined ? patch.vision.include : current.include,
+        exclude: patch.vision.exclude !== undefined ? patch.vision.exclude : current.exclude,
+      })
     }
     this.store.update({ config: next })
     if (patch.modelContextOverrides !== undefined || patch.contextSafetyFactor !== undefined) {

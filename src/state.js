@@ -64,6 +64,15 @@ function normalizeModel(raw) {
     ...(Array.isArray(raw.groups) ? { groups: raw.groups.filter(g => typeof g === 'string' && g) } : {}),
     ...(typeof raw.catalogSource === 'string' ? { catalogSource: raw.catalogSource } : {}),
     ...(typeof raw.protocol === 'string' ? { protocol: raw.protocol } : {}),
+    // 目录下发的能力字段必须原样保留：此前归一化会丢弃它们，
+    // 导致目录明确声明了 image 的模型仍被按证据表判成纯文本。
+    ...(raw.capabilities && typeof raw.capabilities === 'object' && !Array.isArray(raw.capabilities)
+      ? { capabilities: { ...raw.capabilities } }
+      : {}),
+    ...(Array.isArray(raw.inputModalities)
+      ? { inputModalities: raw.inputModalities.filter(item => typeof item === 'string') }
+      : {}),
+    ...(typeof raw.vision === 'boolean' ? { vision: raw.vision } : {}),
     ...(raw.free === true ? { free: true } : {}),
     ...(positive(raw.contextWindow) ? { contextWindow: positive(raw.contextWindow) } : {}),
     ...(positive(raw.maxTokens) ? { maxTokens: positive(raw.maxTokens) } : {}),
@@ -176,7 +185,7 @@ function normalizeCompat(raw, defaults) {
 }
 
 /** 视觉能力覆盖：只接受字符串 id 数组，去重、去空。 */
-function normalizeVision(raw, defaults) {
+export function normalizeVision(raw, defaults) {
   const base = defaults ?? { include: [], exclude: [] }
   if (!raw || typeof raw !== 'object') return { ...base }
   const clean = value => Array.isArray(value)

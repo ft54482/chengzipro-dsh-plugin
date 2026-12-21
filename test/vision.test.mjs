@@ -12,6 +12,9 @@
  * 运行：node tools/test-vision.mjs
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   supportsImageInput,
@@ -25,6 +28,8 @@ import {
   userContent,
   looksLikeVisionRejection,
 } from '../src/adapter.js'
+import { StateStore } from '../src/state.js'
+import { OrangeProService } from '../src/service.js'
 
 let passed = 0
 const failures = []
@@ -50,6 +55,14 @@ await test('证据表：deepseek-v4 / gpt-5 / gemini-3 收图，glm/kimi/qwen/cl
   }
   for (const id of ['glm-5.3', 'kimi-k2.6', 'qwen3.7-max', 'claude-sonnet-5', 'minimax-m2.7', 'unknown-model', 'deepseek-v4-pro-oc']) {
     assert.equal(supportsImageInput(id, undefined), false, id)
+  }
+})
+await test('证据表：DeepSeek-V4.1-flash-1214 实测收图；OCR/ASR/未实测编号保持不支持', () => {
+  assert.equal(supportsImageInput('DeepSeek-V4.1-flash-1214', undefined), true)
+  assert.deepEqual(modalitiesFor('DeepSeek-V4.1-flash-1214'), ['text', 'image'])
+  for (const id of ['DeepSeek-V4.1-flash-2.5-OCR', 'DeepSeek-V4.1-flash-2.5-ASR', 'DeepSeek-V4.1-flash-1214-OCR', 'DeepSeek-V4.1-flash-1314']) {
+    assert.equal(supportsImageInput(id, undefined), false, id)
+    assert.deepEqual(modalitiesFor(id), ['text'], id)
   }
 })
 await test('目录字段优先于证据表', () => {
@@ -161,6 +174,21 @@ await test('listModels / resolveModel 对视觉模型声明 text+image', async (
   assert.deepEqual(info.inputModalities, ['text', 'image'])
 })
 
+await test('listModels / resolveModel 对 DeepSeek-V4.1-flash-1214 声明 text+image（目录无能力字段）', async () => {
+  const entry = { id: 'DeepSeek-V4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214', group: 'deepseek' }
+  const service = {
+    catalog: () => [entry],
+    findModel: id => (id === entry.id ? entry : undefined),
+    visionOverrides: () => ({}),
+    compatPrompt: () => '',
+  }
+  const adapter = new OrangeProAdapter(service)
+  const models = await adapter.listModels('orange-pro')
+  assert.deepEqual(models[0].inputModalities, ['text', 'image'])
+  const info = await adapter.resolveModel('orange-pro', entry.id)
+  assert.deepEqual(info.inputModalities, ['text', 'image'])
+})
+
 await test('非视觉模型声明 text，且图片被替换为占位', async () => {
   const { service, captured } = fakeService({ vision: false })
   const adapter = new OrangeProAdapter(service)
@@ -201,6 +229,101 @@ await test('智谱 400 code 1210 被识别为"模型不接受图片"', () => {
   assert.equal(looksLikeVisionRejection("***.***.type 参数非法，取值范围 ['text']"), true)
   assert.equal(looksLikeVisionRejection('This model does not support image input'), true)
   assert.equal(looksLikeVisionRejection('rate limit exceeded'), false)
+})
+
+console.log('\n[6] 状态归一化与配置持久化')
+await test('StateStore 保留目录下发的 capabilities / inputModalities / vision，写回后仍生效', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orange-vision-state-'))
+  try {
+    const seeded = {
+      version: 4,
+      config: {},
+      models: [
+        { id: 'Model-Caps', capabilities: { inputModalities: ['text', 'image'], vision: true } },
+        { id: 'Model-TopMods', inputModalities: ['text', 'image'] },
+        { id: 'Model-Vision', vision: true },
+        { id: 'Model-TextOnly', capabilities: { inputModalities: ['text'] } },
+      ],
+    }
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(seeded), 'utf8')
+    const store = new StateStore(dir)
+    const byId = (state, id) => state.models.find(model => model.id === id)
+    assert.deepEqual(byId(store.get(), 'Model-Caps').capabilities.inputModalities, ['text', 'image'])
+    assert.deepEqual(byId(store.get(), 'Model-TopMods').inputModalities, ['text', 'image'])
+    assert.equal(byId(store.get(), 'Model-Vision').vision, true)
+    assert.equal(supportsImageInput('Model-Caps', byId(store.get(), 'Model-Caps')), true)
+    assert.equal(supportsImageInput('Model-TopMods', byId(store.get(), 'Model-TopMods')), true)
+    assert.equal(supportsImageInput('Model-Vision', byId(store.get(), 'Model-Vision')), true)
+    assert.equal(supportsImageInput('Model-TextOnly', byId(store.get(), 'Model-TextOnly')), false)
+
+    // 写盘后重新读取：三个字段都必须还在，并继续被 supportsImageInput 采用。
+    store.update({ detectedLocale: 'zh-CN' })
+    const reloaded = new StateStore(dir).get()
+    const caps = byId(reloaded, 'Model-Caps')
+    assert.deepEqual(caps.capabilities.inputModalities, ['text', 'image'])
+    assert.equal(caps.capabilities.vision, true)
+    assert.deepEqual(byId(reloaded, 'Model-TopMods').inputModalities, ['text', 'image'])
+    assert.equal(byId(reloaded, 'Model-Vision').vision, true)
+    assert.equal(supportsImageInput('Model-Caps', caps), true)
+    assert.equal(supportsImageInput('Model-TopMods', byId(reloaded, 'Model-TopMods')), true)
+    assert.equal(supportsImageInput('Model-Vision', byId(reloaded, 'Model-Vision')), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('configure({vision}) 持久化 include/exclude，status().vision 可见', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'orange-vision-home-'))
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    const stateDir = join(home, 'orange-pro')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, 'state.json'), JSON.stringify({
+      version: 4,
+      config: {},
+      models: [
+        { id: 'Model-X' },
+        { id: 'Model-Y' },
+        { id: 'DeepSeek-V4.1-flash-1214' },
+      ],
+    }), 'utf8')
+    const service = new OrangeProService({ get: () => undefined, logger: { warn() {}, info() {} } })
+    await service.configure({ vision: { include: ['Model-X'], exclude: ['Model-Y'] } })
+    assert.deepEqual(service.visionOverrides(), { include: ['Model-X'], exclude: ['Model-Y'] })
+    const persisted = JSON.parse(readFileSync(join(stateDir, 'state.json'), 'utf8'))
+    assert.deepEqual(persisted.config.vision, { include: ['Model-X'], exclude: ['Model-Y'] })
+    const status = await service.status()
+    assert.deepEqual(status.vision.include, ['Model-X'])
+    assert.deepEqual(status.vision.exclude, ['Model-Y'])
+    assert.ok(status.vision.models.includes('Model-X'), status.vision.models.join(','))
+    assert.ok(status.vision.models.includes('DeepSeek-V4.1-flash-1214'), status.vision.models.join(','))
+    assert.ok(!status.vision.models.includes('Model-Y'), status.vision.models.join(','))
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+await test('vision exclude 优先于 include；只改 exclude 时保留已有 include', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'orange-vision-priority-'))
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    const service = new OrangeProService({ get: () => undefined, logger: { warn() {}, info() {} } })
+    await service.configure({ vision: { include: ['Model-X', 'Model-Y'], exclude: ['Model-Y'] } })
+    assert.deepEqual(service.visionOverrides(), { include: ['Model-X', 'Model-Y'], exclude: ['Model-Y'] })
+    assert.equal(service.supportsImageInput('Model-Y'), false)
+    assert.equal(service.supportsImageInput('Model-X'), true)
+    await service.configure({ vision: { exclude: ['Model-Z'] } })
+    assert.deepEqual(service.visionOverrides(), { include: ['Model-X', 'Model-Y'], exclude: ['Model-Z'] })
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 console.log(`\n${failures.length === 0 ? 'PASS' : 'FAIL'}  ${passed} passed, ${failures.length} failed\n`)
